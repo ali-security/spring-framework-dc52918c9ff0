@@ -595,11 +595,108 @@ public class DataBinderTests extends TestCase {
 	}
 
 	// gh-28147
-	public void testSetDisallowedFieldsStoresCanonicalLowercasePatterns() {
+	public void testSetDisallowedFieldsStoresCanonicalPatterns() {
 		DataBinder binder = new DataBinder(new TestBean());
 		binder.setDisallowedFields("Age", "SomeMap['KEY3']", "SPOUSE.*");
 
-		assertArrayEquals(new String[] {"age", "somemap[key3]", "spouse.*"}, binder.getDisallowedFields());
+		assertArrayEquals(new String[] {"Age", "SomeMap[KEY3]", "SPOUSE.*"}, binder.getDisallowedFields());
+	}
+
+	// CVE-2025-22233
+	public void testDisallowedFieldPatternMatchesIgnoreCase() {
+		DataBinder binder = new DataBinder(new TestBean());
+		binder.setDisallowedFields("spouse.*");
+
+		assertFalse("SPOUSE.NAME must be disallowed", binder.isAllowed("SPOUSE.NAME"));
+		assertFalse("Spouse.Name must be disallowed", binder.isAllowed("Spouse.Name"));
+		assertFalse("spouse.name must be disallowed", binder.isAllowed("spouse.name"));
+	}
+
+	// CVE-2025-22233
+	public void testGetDisallowedFieldsPreservesOriginalCase() {
+		DataBinder binder = new DataBinder(new TestBean());
+		binder.setDisallowedFields("Name", "SPOUSE.*");
+
+		String[] fields = binder.getDisallowedFields();
+		assertEquals("Name", fields[0]);
+		assertEquals("SPOUSE.*", fields[1]);
+	}
+
+	// CVE-2025-22233
+	public void testIsAllowedMatchesAllDisallowedPatternStylesIgnoringCase() {
+		DataBinder binder = new DataBinder(new TestBean());
+		binder.setDisallowedFields("age", "*Colour", "some*Map[*]", "SPOUSE.*", "*OUCH*");
+
+		// direct equality
+		assertFalse(binder.isAllowed("age"));
+		assertFalse(binder.isAllowed("AGE"));
+		assertFalse(binder.isAllowed("Age"));
+		// "*xxx"
+		assertFalse(binder.isAllowed("favouriteColour"));
+		assertFalse(binder.isAllowed("FAVOURITECOLOUR"));
+		// "xxx*yyy*"
+		assertFalse(binder.isAllowed("someMap[key]"));
+		assertFalse(binder.isAllowed("SOMEMAP[KEY]"));
+		// "xxx*"
+		assertFalse(binder.isAllowed("spouse.name"));
+		assertFalse(binder.isAllowed("Spouse.Name"));
+		// "*xxx*"
+		assertFalse(binder.isAllowed("touchy"));
+		assertFalse(binder.isAllowed("TOUCHY"));
+		// not matching
+		assertTrue(binder.isAllowed("name"));
+		assertTrue(binder.isAllowed("ages"));
+		assertTrue(binder.isAllowed("colours"));
+		assertTrue(binder.isAllowed("spouse"));
+	}
+
+	// CVE-2025-22233
+	public void testIsAllowedCannotBeBypassedWithCaseFoldingCharacters() {
+		Locale original = Locale.getDefault();
+		try {
+			Locale.setDefault(new Locale("tr", "TR"));
+			DataBinder binder = new DataBinder(new TestBean());
+			binder.setDisallowedFields("someIntArray", "spouse.*", "*Info");
+
+			// U+0130 (LATIN CAPITAL LETTER I WITH DOT ABOVE) lowercases to two chars,
+			// so it bypassed lowercase-based matching of disallowed field patterns
+			assertFalse(binder.isAllowed("some\u0130ntArray"));
+			assertFalse(binder.isAllowed("SOME\u0130NTARRAY"));
+			// U+017F (LATIN SMALL LETTER LONG S) is already lowercase but case-folds to 's'
+			assertFalse(binder.isAllowed("\u017Fpouse.name"));
+			assertFalse(binder.isAllowed("SPOU\u017FE.NAME"));
+			// U+0131 (LATIN SMALL LETTER DOTLESS I) case-folds to 'I'
+			assertFalse(binder.isAllowed("some\u0131ntArray"));
+			// "*xxx" pattern
+			assertFalse(binder.isAllowed("account\u0130NFO"));
+			assertFalse(binder.isAllowed("ACCOUNT\u0131NFO"));
+			assertFalse(binder.isAllowed("ACCOUNTINFO"));
+			// not matching
+			assertTrue(binder.isAllowed("name"));
+			assertTrue(binder.isAllowed("someIntArrays"));
+		}
+		finally {
+			Locale.setDefault(original);
+		}
+	}
+
+	// CVE-2025-22233
+	public void testBindingWithDisallowedFieldsCannotBeBypassedWithCaseFoldingCharacters() throws Exception {
+		TestBean rod = new TestBean();
+		DataBinder binder = new DataBinder(rod);
+		binder.setDisallowedFields("someIntArray", "spouse.*");
+		MutablePropertyValues pvs = new MutablePropertyValues();
+		pvs.add("name", "Rod");
+		pvs.add("some\u0130ntArray", "1");
+		pvs.add("\u017Fpouse.name", "Kerry");
+
+		binder.bind(pvs);
+		binder.close();
+		assertEquals("changed name correctly", "Rod", rod.getName());
+		String[] disallowedFields = binder.getBindingResult().getSuppressedFields();
+		assertEquals(2, disallowedFields.length);
+		assertTrue(ObjectUtils.containsElement(disallowedFields, "some\u0130ntArray"));
+		assertTrue(ObjectUtils.containsElement(disallowedFields, "\u017Fpouse.name"));
 	}
 
 	// CVE-2024-38820
@@ -610,7 +707,7 @@ public class DataBinderTests extends TestCase {
 			DataBinder binder = new DataBinder(new TestBean());
 			binder.setDisallowedFields("JEDI", "SOMEINTARRAY", "SPOUSE.*");
 
-			assertArrayEquals(new String[] {"jedi", "someintarray", "spouse.*"}, binder.getDisallowedFields());
+			assertArrayEquals(new String[] {"JEDI", "SOMEINTARRAY", "SPOUSE.*"}, binder.getDisallowedFields());
 		}
 		finally {
 			Locale.setDefault(original);
